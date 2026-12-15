@@ -1,0 +1,81 @@
+{
+  "ok": false,
+  "frame_counts": [
+    96,
+    96
+  ],
+  "changed_frames": [
+    [
+      24,
+      25
+    ],
+    [
+      55,
+      62
+    ]
+  ],
+  "unexpected_frames": [
+    [
+      24,
+      25
+    ],
+    [
+      55,
+      62
+    ]
+  ],
+  "timing_changes": [],
+  "audio_packet_counts": [
+    47,
+    47
+  ],
+  "audio_packets_equal": false,
+  "changed_stream_fields": [],
+  "mode": "compare",
+  "quality": {
+    "min_repeat": 3,
+    "sync_tolerance_ms": 80,
+    "current": {
+      "frame_count": 96,
+      "black_frames": [
+        [
+          24,
+          25
+        ]
+      ],
+      "repeated_frames": [
+        [
+          54,
+          62
+        ]
+      ],
+      "sync": {
+        "status": "ok",
+        "start_ms": 0.0,
+        "end_ms": 1.0
+      },
+      "needs_review": true
+    },
+    "needs_review": true,
+    "reference": {
+      "frame_count": 96,
+      "black_frames": [],
+      "repeated_frames": [],
+      "sync": {
+        "status": "ok",
+        "start_ms": 0.0,
+        "end_ms": 1.0
+      },
+      "needs_review": false
+    },
+    "audio_alignment": {
+      "status": "estimated",
+      "content_ms": 160,
+      "correlation": 1.0,
+      "relative_ms": 160.0
+    }
+  },
+  "allowed_frames": [],
+  "strict_qc": false,
+  "version": "0.2.0"
+}

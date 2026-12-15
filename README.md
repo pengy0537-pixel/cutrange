@@ -1,73 +1,67 @@
 # Cutrange · 成片核验
 
-只改了三帧字幕，怎么确认整条片子的其他部分还和上一版一样？
+改了两行字幕，怎么确认其他镜头没变？Cutrange 会列出改动的帧号，标出连续重复和近黑画面，还能检查声音相对原版是否整体提前或滞后。
 
-Cutrange 在本地比较两次视频导出。填入允许改动的帧段，它会列出区间外发生变化的帧，并独立检查帧数、时间戳、音频包和部分流参数。适合局部修片、换镜头、补字幕后的交付检查。
+**[下载 Windows 免安装版](https://github.com/pengy0537-pixel/cutrange/releases/download/v0.2.0/Cutrange-0.2.0-Windows-x64.exe)**　·　[28 秒演示视频](https://github.com/pengy0537-pixel/cutrange/releases/download/v0.2.0/Cutrange-0.2.0-Demo.mp4)　·　[English](README.en.md)　·　[版本记录](CHANGELOG.md)　·　[反馈问题](https://github.com/pengy0537-pixel/cutrange/issues/new/choose)
 
-[下载源码 ZIP](https://github.com/pengy0537-pixel/cutrange/archive/refs/heads/main.zip) · [报告问题](https://github.com/pengy0537-pixel/cutrange/issues) · [MIT 许可证](LICENSE)
+## 先用四秒样片试一遍
 
-## 快速使用
+1. 在 64 位 Windows 双击 EXE，无需安装 Python。若没有 FFmpeg，程序会询问是否下载约 31 MB 的组件，或由你指定本机程序。组件准备好后可以断网使用。
+2. 点击右上角的「试用合成样片」。软件会在临时目录生成两条各 96 帧的测试片，并在检查结束后清理。
+3. 试着读一次时间轴。紫色标出近黑画面，橙色标出连续相同帧，红色标出计划外变化。点「保存 JSON」可导出不含文件路径的报告。
 
-准备 Python 3.10 或更新版本，推荐 FFmpeg 7.1 或更新版本。可从 [FFmpeg 下载页](https://ffmpeg.org/download.html) 获取程序并加入 PATH，也可以运行以下命令安装带 FFmpeg 的可选依赖。
+| 预设问题 | 应看到的结果 | 如何理解 |
+| --- | --- | --- |
+| 短暂黑屏 | 第 24–25 帧 | 24 帧每秒的片子里，仅持续约 83 毫秒 |
+| 意外定格 | 第 54–62 帧 | 共 9 帧相同，第 54 帧是参照帧，实际改变的是 55–62 |
+| 音轨内容整体推后 | +160 ms | 两条音轨时长相同，仍可测出声音错位 |
 
-```sh
-python -m pip install imageio-ffmpeg
-```
+![Cutrange 分析四秒合成样片的实际窗口](docs/preview.png)
 
-命令行版只需要 Python 标准库和 FFmpeg。窗口版另需要 Tkinter。在项目目录中运行以下命令，Windows 也可以直接双击 `cutrange_gui.pyw`。
+## 检查自己的成片
+
+- **单片检查**　选择「待检成片」，点击「开始核验」。检查近黑帧、连续相同帧和音频相对画面的起止时间。
+- **双片对比**　再选择「参考原版」。可改帧段留空时检查整片，填入 `12:23 40:42` 就放行这两个区间的画面变化。音轨、时间戳、帧数与流参数仍会检查。
+- **帧号从 0 开始，包含两端。** 如果剪辑软件第一帧编号为 1，请把起止编号都减 1。两版长度不同时，只对齐共有帧号。
+
+「建议复看」方便人工判断有意的淡出、停顿或片尾黑场。「对比未通过」表示发现未放行的差异。整片重新有损编码可能改变几乎每帧的像素。精确比较最适合局部无损修订或保留未修改片段的工作流。
+
+## 命令行与源码运行
+
+需要 Python 3.10+ 和 FFmpeg，已测试 FFmpeg 7.1。可将 [FFmpeg](https://ffmpeg.org/download.html) 加入 PATH，或安装可选依赖 `python -m pip install imageio-ffmpeg==0.6.0`。窗口版另需 Tkinter。
 
 ```sh
 python cutrange_gui.pyw
-```
-
-1. 选择原版和修订版。
-2. 第一次检查可以留空，查看全部差异。已经知道计划中的改动时，在“可改帧段”填入例如 `12:23 40:42`。
-3. 点击“开始核验”。需要交给同事时，点“复制报告”即可取得不含路径的 JSON。
-
-**从第 0 帧开始计数，区间包含两端。** 例如 `12:23` 允许 12 帧改变。如果剪辑软件把第一帧标为 1，请把起止帧号各减 1。
-
-## 命令行
-
-```sh
+python cutrange.py movie.mp4 --min-repeat 3 --sync-ms 80
 python cutrange.py before.mp4 after.mp4 --allow 12:23 --allow 40:42
+python cutrange.py movie.mp4 --strict-qc > report.json
 ```
 
-可通过 `--ffmpeg` 指定可执行文件。默认依次尝试环境变量 `FFMPEG`、系统 PATH 和已安装的 `imageio-ffmpeg`。省略 `--allow` 时，任何画面差异都会使核验失败。允许区间内没有变化也能通过。
+命令行支持 `--ffmpeg` 指定程序路径，或设置 `FFMPEG` 环境变量。退出码 0 表示未触发失败规则，1 表示发现未放行的变化，2 表示输入错误或处理失败。默认只把技术检查结果放在 `quality.needs_review` 中，加上 `--strict-qc` 可让需要复看的检查项也返回 1。详见[样片报告](docs/example.json)。
 
-| 退出码 | 含义 |
-| --- | --- |
-| 0 | 所有检查项通过 |
-| 1 | 发现计划外改动，标准输出包含 JSON 报告 |
-| 2 | 参数错误、找不到程序或媒体读取失败，详见标准错误 |
+## 检测范围
 
-## 用一秒钟的样片复现
+- 读取第一条非封面视频流和第一条音轨。按解码帧序号比较 SHA-256 摘要，原音频按编码包比较。暂不全面检查字幕轨、额外音轨、色彩或旋转标签。
+- 单独转换到 8 位 YUV，亮度值小于 32 的像素达到 98% 即标记近黑。连续相同默认至少 3 帧，要求解码像素完全一致。压缩噪点会影响识别。
+- 音频相对画面的起止差以毫秒表示，正数为滞后。使用解码后的音轨，默认容差为 80 毫秒。无音轨时会明确标注。
+- 两版音频包不同时，最多取各自开头 90 秒的短时能量，以 10 毫秒为步长，在最大 ±1 秒的范围内计算互相关，再计入两版起始时间的差值。持续静音、重复节奏、素材过短或相关性不足时可能没有可靠估计。这个量反映整体偏移，无法逐字判断口型或定位整片中的局部漂移。
+- 视频在本机处理，无需上传。长片需要完整解码，内存开销随帧数和音频包数增加。请使用可信的本地文件。
 
-在装有 FFmpeg 的空目录下运行前两条命令，生成两段各 8 帧的无损视频。将脚本放在同一目录，运行最后两条命令。示例里的 `-n` 可防止覆盖同名文件。
-
-```sh
-ffmpeg -n -v error -f lavfi -i "color=black:size=64x48:rate=8:duration=1" -c:v ffv1 before.mkv
-ffmpeg -n -v error -i before.mkv -vf "negate=enable='between(n,2,4)'" -c:v ffv1 after.mkv
-python cutrange.py before.mkv after.mkv --allow 3:3
-python cutrange.py before.mkv after.mkv --allow 2:4
-```
-
-第一次只允许第 3 帧变化，报告中的 `changed_frames` 为 `[[2,4]]`，`unexpected_frames` 为 `[[2,2],[4,4]]`，退出码为 1。第二次允许第 2 到 4 帧变化，退出码为 0。
-
-## 结果的边界
-
-- 只取第一条非封面视频流和第一条音轨。字幕轨、额外音轨、色彩标签和旋转元数据等没有全面覆盖。
-- 用 FFmpeg 的 framehash 输出逐帧比较解码后的像素摘要，音频按编码包比较。整片重新有损编码可能造成大量差异，即使肉眼看不出来。两版都没有音轨时，音频包数量为零。
-- 用帧序号对齐。增删帧会导致帧数检查失败，差异区间仅覆盖两版共有的帧号。时间基、部分流参数或音频包变化都会单独导致失败。
-- 核验只读取输入文件。请使用可信的本地视频。长片需要完整解码两次导出，内存占用随帧数和音频包数增加。
-
-## 测试和反馈
+## 测试、构建与参与
 
 ```sh
 python -m unittest -v
 ```
 
-测试会在临时目录合成视频和音频。如果未找到 FFmpeg，媒体测试会跳过。提交问题时请附上操作系统、Python 与 FFmpeg 版本、可复现的命令和预期结果。尽量使用合成样片，分享报错前请去掉本地路径和私人信息。
+16 项测试覆盖边界帧、黑帧、静帧、无声片、提前或延后、音频歧义、命令行退出码等。未找到 FFmpeg 会跳过媒体测试。欢迎提交可复现的 [Issue](https://github.com/pengy0537-pixel/cutrange/issues/new/choose) 或带测试的修复。分享报告前请检查内容，无需提供私人影片。
 
-## 许可证
+构建 Windows x64 版时，推荐在干净的 Python 3.14 虚拟环境中运行以下命令。构建过程会获取与 Python 对应的 OpenSSL 许可证，产物在 `dist` 目录。安装了 FFmpeg 或已准备缓存的电脑可以运行 EXE 加 `--self-test` 做离线自检。
 
-Cutrange 源码采用 [MIT 许可证](LICENSE)。FFmpeg 需另行安装，遵循其自身许可证。
+```sh
+python -m pip install pyinstaller==6.22.3 pillow==13.0.0
+python build_windows.py
+```
+
+## 许可证与下载校验
+
+Cutrange 源码使用 [MIT 许可证](LICENSE)。Windows 版未签名，发布页附带 SHA-256 校验文件。程序本身不捆绑 FFmpeg。用户选择自动下载时，从 [PyPI 的 imageio-ffmpeg 0.6.0](https://pypi.org/project/imageio-ffmpeg/0.6.0/) 获取指定 Windows 文件，校验压缩包及程序的 SHA-256 后缓存到 `%LOCALAPPDATA%\Cutrange`。FFmpeg 按[其自身许可](https://ffmpeg.org/legal.html)使用。点击窗口顶部版本号可查看软件许可。

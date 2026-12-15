@@ -10,15 +10,24 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
+from quality import envelope, estimate_shift, quality_report, spans
+
+VERSION = "0.2.0"
+
 
 @dataclass
 class Scan:
     video: list = field(default_factory=list)
     audio: list = field(default_factory=list)
     header: dict = field(default_factory=dict)
+    black: list = field(default_factory=list)
+    audio_bounds: tuple | None = None
 
 
 def default_ffmpeg():
+    if getattr(sys, "frozen", False):
+        from win_runtime import find_binary
+        return find_binary()
     configured = os.getenv("FFMPEG") or shutil.which("ffmpeg")
     if configured:
         return configured
@@ -34,48 +43,77 @@ def scan(path, ffmpeg):
     if not source.is_file():
         raise ValueError("输入必须是本地文件")
     # 保留原始时间基和变帧率时间戳。音频直接比较编码包，避免二次编码。
+    # 黑帧检查走独立分支，避免位深转换影响原始画面的指纹。
+    filters = ("split=2[origin][qc];[qc]format=yuv444p,blackframe=amount=98:threshold=32,"
+               r"metadata=mode=print:key=lavfi.blackframe.pblack:file='pipe\:2',nullsink;"
+               "[origin]null")
     command = [
         ffmpeg, "-nostdin", "-v", "error", "-xerror", "-copyts", "-noautorotate",
         "-protocol_whitelist", "file", "-i", str(source),
-        "-map", "0:V:0", "-map", "0:a:0?", "-fps_mode:v", "passthrough",
-        "-enc_time_base:v", "demux", "-c:v", "rawvideo", "-c:a", "copy",
+        "-map", "0:V:0", "-map", "0:a:0?", "-map", "0:a:0?",
+        "-vf", filters, "-fps_mode:v", "passthrough",
+        "-enc_time_base:v", "demux", "-c:v", "rawvideo", "-c:a:0", "copy",
+        "-c:a:1", "pcm_s16le",
         "-f", "framehash", "-hash", "sha256", "-",
     ]
     proc = subprocess.run(command, capture_output=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode:
-        raise ValueError(proc.stderr.decode("utf-8", "replace").strip() or "FFmpeg 读取失败")
+        raise ValueError(proc.stderr.decode("utf-8", "replace").strip()[-1200:] or "FFmpeg 读取失败")
     result = Scan()
+    result.black = [int(n) for n in re.findall(rb"(?m)^frame:(\d+)\s+pts:", proc.stderr)]
     for line in proc.stdout.decode("utf-8").splitlines():
         if line.startswith("#extradata "):
             key, _, value = line.partition(",")
             result.header[key] = value.strip()
         elif line.startswith("#"):
             key, sep, value = line.partition(":")
-            if sep and key.endswith((" 0", " 1")):
+            if sep and (key.endswith((" 0", " 1")) or key == "#tb 2"):
                 result.header[key] = value.strip()
         elif line.strip():
             stream, dts, pts, duration, *data = map(str.strip, line.split(","))
-            if stream not in ("0", "1") or len(data) < 2 or not re.fullmatch("[0-9a-f]{64}", data[1]):
+            if stream not in ("0", "1", "2") or len(data) < 2 or not re.fullmatch("[0-9a-f]{64}", data[1]):
                 raise ValueError("无法识别 FFmpeg 帧校验输出")
+            if stream == "2":
+                # 用解码后的首尾采样时间，避免把 AAC 编码预留的静音误计为偏移。
+                start = result.audio_bounds[0] if result.audio_bounds else int(pts)
+                result.audio_bounds = (start, int(pts) + int(duration))
+                continue
             record = ((int(dts), int(pts), int(duration)), tuple(data))
             (result.video if stream == "0" else result.audio).append(record)
     if not result.video or result.header.get("#media_type 0") != "video":
         raise ValueError("找不到可解码的视频帧")
-    if result.header.get("#media_type 1") == "audio" and not result.audio:
+    if result.header.get("#media_type 1") == "audio" and not (result.audio and result.audio_bounds):
         raise ValueError("音轨没有可供比较的音频包")
     return result
 
 
-def spans(indices):
-    """将递增的帧号压缩成首尾都包含的区间。"""
-    output = []
-    for i in indices:
-        if output and i == output[-1][1] + 1:
-            output[-1][1] = i
-        else:
-            output.append([i, i])
-    return output
+def analyze(current, reference=None, allowed=(), minimum=3, tolerance=80,
+            strict=False, ffmpeg=None, progress=lambda text: None):
+    if not reference and allowed:
+        raise ValueError("可改帧段只适用于双片对比")
+    if minimum < 2 or tolerance < 0:
+        raise ValueError("重复帧数至少为 2，声画容差不能为负数")
+    ffmpeg = ffmpeg or default_ffmpeg()
+    if not ffmpeg:
+        raise ValueError("请先准备 FFmpeg")
+    ref = None
+    shift = None
+    if reference:
+        progress("正在检查原版…")
+        ref = scan(reference, ffmpeg)
+    progress("正在逐帧检查成片…")
+    output = scan(current, ffmpeg)
+    report = compare(ref, output, allowed) if ref else {"ok": True}
+    if ref and ref.audio and output.audio and ref.audio != output.audio:
+        progress("正在比对两版声音的时间位置…")
+        shift = estimate_shift(envelope(reference, ffmpeg), envelope(current, ffmpeg))
+    qc = quality_report(output, ref, minimum, tolerance, shift)
+    report.update(mode="compare" if ref else "inspect", quality=qc,
+                  allowed_frames=list(allowed), strict_qc=strict, version=VERSION)
+    if strict and qc["needs_review"]:
+        report["ok"] = False
+    return report
 
 
 def compare(before, after, allowed):
@@ -116,16 +154,20 @@ def interval(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("before", help="原片文件")
-    parser.add_argument("after", help="修改后的文件")
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("before", help="单片检查的成片或双片对比的原版")
+    parser.add_argument("after", nargs="?", help="可选的修订版")
+    parser.add_argument("--min-repeat", type=int, default=3, help="最少连续相同帧数，默认 3")
+    parser.add_argument("--sync-ms", type=int, default=80, help="声画起止时间差容限，默认 80 毫秒")
+    parser.add_argument("--strict-qc", action="store_true", help="将画面或声画复看提示也视为失败")
     parser.add_argument("--allow", type=interval, action="append", default=[],
                         help="允许画面变化的帧区间，首帧从 0 算起，包含两端，可重复")
     parser.add_argument("--ffmpeg",
                         help="FFmpeg 可执行文件路径，默认读取 FFMPEG 或系统 PATH")
     args = parser.parse_args(argv)
     try:
-        ffmpeg = args.ffmpeg or default_ffmpeg()
-        report = compare(scan(args.before, ffmpeg), scan(args.after, ffmpeg), args.allow)
+        report = analyze(args.after or args.before, args.before if args.after else None,
+                         args.allow, args.min_repeat, args.sync_ms, args.strict_qc, args.ffmpeg)
     except (OSError, ValueError) as error:
         print(f"核验失败，{error}", file=sys.stderr)
         return 2
